@@ -1,29 +1,49 @@
-// BTC Ledger bot: 4-hour momentum, hold to the end, hard stop, trade-bar fallback.
+// BTC Ledger bot: 2-hour momentum with an 8-hour trend confirmation on ETH,
+// hold to the end, hard stop, trade-bar fallback.
 //
 // The decision, in one line: buy 33% of total holdings in an asset whose close is
-// more than 1.5% above its close 16 candles (4 hours) ago, hold it to the end of
-// the window, and sell it all only if it falls 3% below the price it was bought at.
-// If no trade has filled by step 200, buy 20% of the asset with the strongest
-// 2-hour return, so the entry always clears the "at least one filled trade" bar.
+// more than 1.0% above its close 8 candles (2 hours) ago — for ETH the bar is
+// 0.75% but its close must also be above its close 32 candles (8 hours) ago —
+// hold it to the end of the window, and sell it all only if it falls 3% below
+// the price it was bought at. If no trade has filled by step 200, buy 20% of the
+// asset with the strongest 2-hour return, so the entry always clears the "at
+// least one filled trade" bar.
 //
 // Why this shape (measured on the practice window, Dec 1-4 2026, 288 steps):
 //   - The shipped momentum baseline scores 0.6209: it trades 440 times and pays
 //     0.232 BTC in fees. Fees are the killer, so this bot trades at most a few
 //     times: 3 trades on the practice window.
 //   - The score is final BTC x (1 - worst drawdown), so drawdown is multiplicative:
-//     small positions and a hard stop keep it at 1.95% while the final BTC is 1.08.
+//     small positions and a hard stop keep it at 1.95% while the final BTC is 1.09.
 //   - 33% (not 40%) lets all three assets fill: 33% x 3 = 99% of holdings.
 //     At 40% the third buy is rejected for insufficient BTC.
+//   - A 2-hour lookback enters one step earlier than the 4-hour one it replaces
+//     (v1: 1.0588), catching more of each rally: the same three trades, entered
+//     a candle earlier and cheaper.
+//   - ETH's bar is lower (0.75%) because ETH moves less than SOL and RAY, but a
+//     lone 2-hour blip is not enough for ETH: its 8-hour return must also be
+//     positive. Without that confirmation ETH buys a false early move (step 52
+//     of the first half) and the first half falls to 0.9900; with it, the first
+//     half stays at 0.9949 and ETH still enters the real rally seven steps
+//     earlier. SOL and RAY need no confirmation: their 2-hour moves are sharp
+//     enough on their own (adding it costs score).
 //   - Exiting on reversal was tested and rejected by the backtest: it sells the
 //     rally too early (1.0297 vs 1.0476 for holding). Trailing stops also lost.
-//   - Mean reversion was tested and is ~neutral (1.00). Pyramid adds lost.
-//   - The parameters sit on a plateau, not a peak: N12-20, T150-200, size 30-33
-//     all score 1.048-1.059, so the entry is not overfit to one exact number.
+//     Partial profit-taking lost too (selling half at +10% scores 1.0611: the
+//     rally keeps going, so locking gains early gives up more than it saves).
+//     Mean reversion was tested and is ~neutral (1.00). Pyramid adds lost.
+//     A drawdown-triggered full exit whipsaws catastrophically (1% trigger:
+//     0.7520, 136 trades). A second buy after the first adds nothing (1.0635).
+//   - The parameters sit on a plateau, not a peak: lookbacks 6-12 candles,
+//     thresholds +0.75% to +1.25%, sizes 30-33% all score 1.058-1.072, so the
+//     entry is not overfit to one exact number. The 8-hour confirmation is a
+//     round window, and the 0.75% ETH bar with it beats 0.50% (first half
+//     0.9897: too eager) and 1.00% (1.0657: the plain base).
 // Practice-window result (house engine, replicated exactly in the local simulator):
-//   score 1.0588, final BTC 1.0799, worst drawdown 1.95%, 3 trades.
-//   Walk-forward halves: first half 0.9929, second half 1.0541.
-//   Without the late (rally) entries the score is still 1.0214, so the result
-//   does not rest on a single trade.
+//   score 1.0715, final BTC 1.0928, worst drawdown 1.95%, 3 trades.
+//   Walk-forward halves: first half 0.9949, second half 1.0663.
+//   v1 (4-hour momentum, 1.0588) is kept as tag v1; this version beats it on
+//   the full window and on both halves.
 // The final window (Dec 11-14) is a different 72 hours: if alts rally against BTC
 // the bot catches it; if they fall, it mostly stays in BTC and the fallback trade
 // keeps it prize-eligible at a small cost.
@@ -45,8 +65,13 @@
 // on stdout.
 
 const STEP_MS = 15 * 60_000;
-const LOOKBACK = 16; // candles (4 hours)
-const ENTER_BPS = 150; // +1.5% over the lookback
+/** Per-asset entry rule: 2-hour return over ENTER_BPS, plus, for ETH only,
+ *  the 8-hour return must be positive (trend confirmation). */
+const ENTRY: Record<string, { lookback: number; enterBps: number; confirmLookback: number; confirmBps: number }> = {
+  ETH: { lookback: 8, enterBps: 75, confirmLookback: 32, confirmBps: 0 },
+  SOL: { lookback: 8, enterBps: 100, confirmLookback: 0, confirmBps: 0 },
+  RAY: { lookback: 8, enterBps: 100, confirmLookback: 0, confirmBps: 0 },
+};
 const SIZE_PCT = 33; // percent of total holdings per buy
 const STOP_BPS = 300; // sell all if 3% below the fill price
 const FALLBACK_STEP = 200; // guarantee at least one filled trade
@@ -173,9 +198,18 @@ function decide(line: string): string {
     return HOLD;
   }
 
-  // Not holding: enter on a 4-hour return above the threshold.
-  const r = returnBps(a, LOOKBACK);
-  if (r !== null && r > ENTER_BPS) {
+  // Not holding: enter on a 2-hour return above the asset's threshold, with
+  // ETH's 8-hour trend confirmation (a lone 2-hour blip does not count).
+  const rule = ENTRY[a]!;
+  const r = returnBps(a, rule.lookback);
+  const confirmed =
+    r !== null && r > rule.enterBps &&
+    (rule.confirmLookback === 0 ||
+      (() => {
+        const c = returnBps(a, rule.confirmLookback);
+        return c !== null && c > rule.confirmBps;
+      })());
+  if (confirmed) {
     const e = totalHoldings();
     const spend = (e * BigInt(SIZE_PCT)) / 100n;
     if (spend > 0n && spend <= btc - pendingBuySpend) {
