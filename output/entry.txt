@@ -1,11 +1,14 @@
-BTC Ledger — 4-Hour Momentum Bot
+BTC Ledger — 2-Hour Momentum Bot (ETH 8-Hour Confirmation)
 Bounty: BTC Ledger: Trade 3 Assets, Keep the Most BTC ($50, 3 places)
 Practice window (Dec 1-4 2026, 288 steps), kit grade-local --driver process:
-  Score: 1.0588 (1,058,795,322,991 pBTC)
-  Final BTC: 1.0799 (1,079,851,688,033 pBTC)
-  Worst drawdown: 1.95% (19,499 ppm)
+  Score: 1.0715 (1,071,505,805,327 pBTC)
+  Final BTC: 1.0928 (1,092,796,955,409 pBTC)
+  Worst drawdown: 1.95% (19,483 ppm)
   Trades: 3, rejected: 0, fees: 0.0062 BTC
+  Walk-forward halves: first half 0.9949, second half 1.0663
   Shipped momentum baseline: score 0.6209, final 0.7880, drawdown 21.20%, 440 trades, fees 0.232 BTC
-Strategy: buy 33% on a 4-hour return above +1.5%, hold to the end, sell only
-on a 3% drop below the fill price; fallback trade at step 200 guarantees at
-least one filled trade. See STRATEGY.md.
+  v1 (4-hour momentum, tag v1): score 1.0588, final 1.0799, halves 0.9929 / 1.0541
+Strategy: buy 33% on a 2-hour return above +1.0% (ETH: +0.75% with its
+8-hour return also positive), hold to the end, sell only on a 3% drop below
+the fill price; fallback trade at step 200 guarantees at least one filled
+trade. Fills: RAY step 43, ETH step 224, SOL step 230. See STRATEGY.md.
